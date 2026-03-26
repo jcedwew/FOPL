@@ -1,0 +1,115 @@
+import asyncio
+import functools
+from typing import Any, Callable, Dict, Type
+
+
+# ──────────────────────────────────────────────────────
+# 1. Декоратор‑кеш (простая мемоизация)
+# ──────────────────────────────────────────────────────
+def async_memoize(func: Callable) -> Callable:
+    cache: Dict[Any, Any] = {}
+
+    @functools.wraps(func)
+    async def wrapper(*args, **kwargs):
+        key = (args, tuple(sorted(kwargs.items())))
+        if key not in cache:
+            cache[key] = await func(*args, **kwargs)
+        return cache[key]
+
+    return wrapper
+
+
+# ──────────────────────────────────────────────────────
+# 2. Метакласс, собирающий все дочерние классы в реестр
+# ──────────────────────────────────────────────────────
+class RegistryMeta(type):
+    _registry: Dict[str, Type] = {}
+
+    def __new__(mcls, name, bases, namespace):
+        cls = super().__new__(mcls, name, bases, namespace)
+        if name != "BaseTask":               # не регистрируем базовый класс
+            RegistryMeta._registry[name] = cls
+        return cls
+
+    @classmethod
+    def get_registry(mcls) -> Dict[str, Type]:
+        return dict(mcls._registry)
+
+
+# ──────────────────────────────────────────────────────
+# 3. Базовый «задачный» класс, использующий метакласс
+# ──────────────────────────────────────────────────────
+class BaseTask(metaclass=RegistryMeta):
+    """Все задачи наследуют от этого класса и автоматически
+    попадают в реестр RegistryMeta._registry."""
+    async def run(self, *args, **kwargs):
+        raise NotImplementedError
+
+
+# ──────────────────────────────────────────────────────
+# 4. Конкретные задачи
+# ──────────────────────────────────────────────────────
+class FibonacciTask(BaseTask):
+    """Вычисление n‑го числа Фибоначчи (меморизируемое)."""
+
+    @async_memoize
+    async def fib(self, n: int) -> int:
+        if n < 2:
+            return n
+        # Рекурсивный вызов, но благодаря кешу каждый уровень считается лишь один раз
+        return await self.fib(n - 1) + await self.fib(n - 2)
+
+    async def run(self, n: int) -> int:
+        return await self.fib(n)
+
+
+class PrimeGeneratorTask(BaseTask):
+    """Генератор простых чисел, реализованный как асинхронный генератор‑корутина."""
+
+    async def _is_prime(self, num: int) -> bool:
+        if num < 2:
+            return False
+        for i in range(2, int(num ** 0.5) + 1):
+            if num % i == 0:
+                return False
+        return True
+
+    async def prime_generator(self, limit: int):
+        count = 0
+        num = 2
+        while count < limit:
+            if await self._is_prime(num):
+                yield num
+                count += 1
+            num += 1
+
+    async def run(self, limit: int):
+        async for prime in self.prime_generator(limit):
+            print(f"prime #{limit}: {prime}")
+
+
+# ──────────────────────────────────────────────────────
+# 5. Асинхронный «оркестратор», который запускает задачи параллельно
+# ──────────────────────────────────────────────────────
+async def main():
+    # Получаем все зарегистрированные задачи
+    tasks = RegistryMeta.get_registry()
+    print("Зарегистрированные задачи:", list(tasks.keys()))
+
+    # Создаём экземпляры
+    fib_task = tasks["FibonacciTask"]()
+    prime_task = tasks["PrimeGeneratorTask"]()
+
+    # Запускаем их одновременно
+    fib_future = asyncio.create_task(fib_task.run(35))   # 35‑й Фибоначчи
+    prime_future = asyncio.create_task(prime_task.run(10))  # первые 10 простых
+
+    fib_result = await fib_future
+    await prime_future  # печатает простые числа внутри
+
+    print(f"35‑й член Фибоначчи = {fib_result}")
+
+
+# Точка входа
+if __name__ == "__main__":
+    asyncio.run(main())
